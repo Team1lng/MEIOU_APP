@@ -10,7 +10,9 @@
 #include "user_data.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <sys/signal.h>
+#include <unistd.h>
 
 // 默认读写一个关闭的socket会触发sigpipe信号 该信号的默认操作是关闭进程 有时候这明显是我们不想要的
 // 所以此时我们需要重新设置sigpipe的信号回调操作函数  比如忽略操作等  使得我们可以防止调用它的默认操作
@@ -39,6 +41,69 @@ void handle_for_sigpipe()
     // sa.sa_sigaction = pipe_info_func;
     if (sigaction(SIGPIPE, &sa, NULL)) // 将信号和信号的处理结构体绑定
         return;
+}
+
+#define SD_MOUNT_PATH "/mnt/tf"
+#define SD_PREPARATION_SCRIPT_PATH SD_MOUNT_PATH "/Preparation.sh"
+#define SD_PREPARATION_WAIT_MS 500
+#define SD_PREPARATION_POLL_MS 200
+
+static bool sd_mount_path_is_mounted(void)
+{
+    FILE *fp = fopen("/proc/mounts", "r");
+    char dev[128] = {0};
+    char mount_path[128] = {0};
+    char fs_type[64] = {0};
+    char opts[256] = {0};
+
+    if (fp == NULL)
+    {
+        return false;
+    }
+
+    while (fscanf(fp, "%127s %127s %63s %255s %*d %*d", dev, mount_path, fs_type, opts) == 4)
+    {
+        if (strcmp(mount_path, SD_MOUNT_PATH) == 0)
+        {
+            fclose(fp);
+            return true;
+        }
+    }
+
+    fclose(fp);
+    return false;
+}
+
+static void run_sd_preparation_script(void)
+{
+    int wait_ms = 0;
+
+    while (wait_ms < SD_PREPARATION_WAIT_MS)
+    {
+        if (sd_mount_path_is_mounted())
+        {
+            break;
+        }
+
+        ak_sleep_ms(SD_PREPARATION_POLL_MS);
+        wait_ms += SD_PREPARATION_POLL_MS;
+    }
+
+    if (!sd_mount_path_is_mounted())
+    {
+        Debug("SD preparation skip: %s not mounted\n", SD_MOUNT_PATH);
+        return;
+    }
+
+    if (access(SD_PREPARATION_SCRIPT_PATH, F_OK) != 0)
+    {
+        Debug("SD preparation skip: %s not found\n", SD_PREPARATION_SCRIPT_PATH);
+        return;
+    }
+
+    Debug("SD preparation run: %s\n", SD_PREPARATION_SCRIPT_PATH);
+    int ret = system("sh " SD_PREPARATION_SCRIPT_PATH);
+    Debug("SD preparation finish: ret=%d\n", ret);
 }
 
 /**
@@ -259,6 +324,8 @@ int main(int argv, char **argc)
     upgrade_check_firmware();
 
     wifi_usb_module_init();
+
+    run_sd_preparation_script();
 
     network_pairing_int();
     /* 必须放在wifi、usb初始化后面，此线程中也wifi操作 */

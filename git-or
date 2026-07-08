@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+usage() {
+  echo "Usage:"
+  echo "  ./git-or \"commit message\""
+  echo "  ./git-or -m \"commit message\""
+}
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "Error: not inside a git repository."
+  exit 1
+fi
+
+# 切换到or分支（不存在则创建）
+if git show-ref --verify --quiet refs/heads/or; then
+  git switch or
+else
+  git switch -c or
+fi
+
+# 处理提交信息
+msg=""
+if [ "${1:-}" = "-m" ]; then
+  msg="${2:-}"
+elif [ "${1:-}" != "" ]; then
+  msg="$*"
+fi
+
+if [ -z "$msg" ]; then
+  read -r -p "Commit message: " msg
+fi
+
+if [ -z "$msg" ]; then
+  usage
+  exit 1
+fi
+
+# 提交当前or目录下所有内容（包含or-Indoor、or-2NP-Outdoor、MET-2K-M-ENG）
+git add -A -- .
+
+# 检查是否有变更
+if git diff --cached --quiet -- .; then
+  echo "No changes to commit."
+  exit 0
+fi
+
+# 提交并推送
+git commit -m "$msg" -- .
+git push origin or

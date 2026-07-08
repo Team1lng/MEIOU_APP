@@ -41,12 +41,14 @@
 #define ETH_P_CMD 0xFFFF
 
 #define SOFTWARE_VERSION 613
+#define HEART_BEAT_TIME 10000
 
 static int cmd_receive_fd = -1;
 static int cmd_send_fd = -1;
 static ak_mutex_t network_device_mutex;
 
 static bool net_online_device[DEVICE_TOTAL] = {false};
+static unsigned int net_device_heart_time[DEVICE_TOTAL] = {0};
 static bool net_talk_state = false;
 int network_tlak_device = DEVICE_UNKONW;
 
@@ -156,7 +158,8 @@ static void network_device_init(network_device device)
 
 	network_cmd_socket_init();
 
-	memset(net_online_device, 0, sizeof(network_local_device));
+	memset(net_online_device, 0, sizeof(net_online_device));
+	memset(net_device_heart_time, 0, sizeof(net_device_heart_time));
 	net_online_device[network_local_device] = true;
 }
 
@@ -375,39 +378,6 @@ static void net_common_outdoor_unlock_func(network_device device, unsigned char 
 	if (arg2 & 0x80)
 	play_doorbell(RING_INDEX_UNLOCK_EH + ((arg2 & 0x3C) >> 2), 7);
 }
-
-/* 
-autoor: zio
-date: 2025/12/18 修改波兰语开锁留言播报，波兰语lock和gate有单独语音播报
-date：2025/12/23 设置新增五种欧洲语言的开锁播报为英语
-*/
-// static void net_common_outdoor_unlock_func(network_device device, unsigned char arg1, unsigned char arg2)
-// {
-// 	printf("====outdoor_unlock===arg1 == %d====langage ==%d>>>\n\n", arg1, ((arg2 & 0x3C) >> 2));
-// 	start_unlock(arg1, arg2 & 0x03);
-
-// 	if (arg2 & 0x80)
-// 	{
-//  	int lang_index = ((arg2 & 0x3C) >> 2);
-//     int lock_type = arg2 & 0x03;  // 0: lock1, 1: lock2
-// 	printf("====outdoor_unlock===langage ==%d lock_type ==%d>>>\n\n", lang_index, lock_type);
-// 	if (lang_index > 9 && lang_index <= 14) 
-// 	{
-//     	play_doorbell(RING_INDEX_UNLOCK_EH, 7); 
-//     }
-//     else if (lang_index == 4 && lock_type == 2) 
-// 	{  
-// 		play_doorbell(RING_INDEX_UNLOCK_SPA + lang_index, 7);
-//     } 
-// 	else 
-// 	{
-// 		play_doorbell(RING_INDEX_UNLOCK_EH + lang_index, 7);
-//     }
-// 	}
-// 	// if(net_talk_state == false)
-// 	// if (arg2 & 0x80)
-// 	// 	play_doorbell(RING_INDEX_UNLOCK_EH + ((arg2 & 0x3C) >> 2), 7);
-// }
 
 static void net_common_outdoor_light_func(network_device device, unsigned char arg1, unsigned char arg2)
 {
@@ -729,9 +699,12 @@ static void *network_cmd_receive_task(void *arg)
 	struct timeval timeout;
 	struct ak_timeval tv_cur;
 	struct ak_timeval heatpack_t;
+	struct ak_timeval heartbeat_t;
 	char buffer[UPGRADE_PACK_LEN + 73] = {0};
 	struct tm Fetch_compile_time();
 	struct tm fetch_compile_t = Fetch_compile_time();
+	ak_get_ostime(&heatpack_t);
+	ak_get_ostime(&heartbeat_t);
 	while (1)
 	{
 		FD_ZERO(&readfds);
@@ -747,6 +720,13 @@ static void *network_cmd_receive_task(void *arg)
 				int read_len = recvfrom(cmd_receive_fd, buffer, sizeof(buffer), 0, NULL, NULL);
 				if ((read_len == 68) && (buffer[12] == ((ETH_P_CMD >> 8) & 0xFF)) && (buffer[13] == (ETH_P_CMD & 0xFF)) && (net_common_code_check_valid(&buffer[60])))
 				{
+					network_device send_dev = (network_device)buffer[61];
+					if (send_dev < DEVICE_TOTAL)
+					{
+						ak_get_ostime(&tv_cur);
+						net_online_device[send_dev] = true;
+						net_device_heart_time[send_dev] = tv_cur.sec * 1000 + tv_cur.usec / 1000;
+					}
 					net_common_event_process((network_device)buffer[61], buffer[63], buffer[64], buffer[65]);
 				}
 				else if (((read_len == UPGRADE_PACK_LEN + 73) || (read_len == UPGRADE_DATA_LEN + 73)) && (buffer[12] == ((ETH_P_CMD >> 8) & 0xFF)) && (buffer[13] == (ETH_P_CMD & 0xFF)) && (net_common_code_check_valid_upgrade(&buffer[60])))
@@ -767,6 +747,38 @@ static void *network_cmd_receive_task(void *arg)
 		}
 
 		ak_get_ostime(&tv_cur);
+		if (ak_diff_ms_time(&tv_cur, &heartbeat_t) > 5000)
+		{
+			heartbeat_t = tv_cur;
+			unsigned int curr_ms = tv_cur.sec * 1000 + tv_cur.usec / 1000;
+
+			for (network_device dev = DEVICE_INDOOR_ID1; dev <= DEVICE_INDOOR_ID6; dev++)
+			{
+				/* 若10秒未收到心跳包，则判断为离线 */
+				if ((net_online_device[dev] == true) && (curr_ms - net_device_heart_time[dev] > HEART_BEAT_TIME))
+				{
+					net_online_device[dev] = false;
+					printf("Device[%d] offline\n", dev);
+
+					bool indoor_online = false;
+					for (int i = DEVICE_INDOOR_ID1; i <= DEVICE_INDOOR_ID6; i++)
+					{
+						if (net_online_device[i])
+						{
+							indoor_online = true;
+							break;
+						}
+					}
+
+					if (!indoor_online)
+					{
+						printf("All indoor offline, reboot!\n");
+						system("reboot");
+					}
+				}
+			}
+		}
+
 		if (ak_diff_ms_time(&tv_cur, &heatpack_t) > 1000)
 		{
 			static int time_3s = 0;

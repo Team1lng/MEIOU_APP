@@ -27,7 +27,11 @@ user_data.h
 /home/leo/workspace/MEIOU/Application/LASKO/LASKO-Indoor/src/user_data.h
 stdlib.h
 -
+string.h
+-
 sys/signal.h
+-
+unistd.h
 -
 
 src/api/audio/audio_output.h
